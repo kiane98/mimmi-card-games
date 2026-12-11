@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>블랙잭 — mimmi card games</title>
+<meta name="description" content="딜러와 21을 겨루는 블랙잭. 기본 전략 도우미와 레슨 8단계, 오늘의 판.">
+<style>
+body{margin:0;padding:16px 10px 28px;background:#f1f5f9;font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic",sans-serif;color:#0f172a}
+.wrap{max-width:780px;margin:0 auto}
+.top{display:flex;justify-content:space-between;align-items:center;margin:0 4px 10px;font-size:14px}
+.top a{color:#2563eb;text-decoration:none;font-weight:700}
+.foot{text-align:center;font-size:12px;color:#94a3b8;margin-top:14px}
+.foot a{color:#64748b}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="top"><b>블랙잭</b><a href="index.html">다른 게임 ›</a></div>
+<div id="mimmi-blackjack"></div>
+<div class="foot">mimmi card games · <a href="https://mimmi.co.kr" target="_blank" rel="noopener">mimmi.co.kr</a></div>
+</div>
+<script>
+(function(){
+'use strict';
+function boot(){
+const root=document.getElementById('mimmi-blackjack');
+if(!root||root.dataset.ready)return;
+root.dataset.ready='1';
+const store={get(k,d){try{const v=localStorage.getItem(k);return v===null?d:JSON.parse(v);}catch(e){return d;}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}};
+function todayKey(){return new Date(Date.now()+9*3600000).toISOString().slice(0,10);}
+function mulberry(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function hashStr(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
+function el(t,c,h){const e=document.createElement(t);if(c)e.className=c;if(h!==undefined)e.innerHTML=h;return e;}
+function fmt(n){return Math.round(n).toLocaleString('ko-KR');}
+function shuffle(a,rng){for(let i=a.length-1;i>0;i--){const j=Math.floor(rng()*(i+1));const t=a[i];a[i]=a[j];a[j]=t;}return a;}
+let actx=null,muted=!!store.get('mc_mute',false);
+function ac(){if(muted)return null;if(!actx){const A=window.AudioContext||window.webkitAudioContext;if(!A)return null;try{actx=new A();}catch(e){return null;}}if(actx.state==='suspended'){try{actx.resume();}catch(e){}}return actx;}
+function tone(f1,f2,dur,type,vol,delay){const a=ac();if(!a)return;const t=a.currentTime+(delay||0);const o=a.createOscillator(),g=a.createGain();o.type=type||'sine';o.frequency.setValueAtTime(f1,t);o.frequency.exponentialRampToValueAtTime(Math.max(30,f2),t+dur);g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(Math.max(0.0002,vol),t+0.005);g.gain.exponentialRampToValueAtTime(0.0001,t+dur);o.connect(g);g.connect(a.destination);o.start(t);o.stop(t+dur+0.02);}
+function sDeal(){tone(900,500,0.05,'triangle',0.14);}
+function sChip(){tone(1500,1100,0.04,'square',0.05);tone(1800,1300,0.04,'square',0.04,0.05);}
+function sWin(){[660,830,990,1320].forEach(function(f,i){tone(f,f*1.01,0.12,'sine',0.18,i*0.08);});}
+function sLose(){tone(330,200,0.22,'sine',0.13);}
+function sClick(){tone(700,600,0.03,'triangle',0.08);}
+
+const SYM={S:'♠',H:'♥',D:'♦',C:'♣'},SUITS=['S','D','H','C'],SUITRANK={S:3,D:2,H:1,C:0};
+function rn(r){return r===14?'A':r===13?'K':r===12?'Q':r===11?'J':String(r);}
+function newDeck(rng){const d=[];let id=0;SUITS.forEach(function(s){for(let r=2;r<=14;r++)d.push({r:r,s:s,id:id++});});return shuffle(d,rng||Math.random);}
+function cname(c){return SYM[c.s]+rn(c.r);}
+function cardHTML(c,cls){const red=c.s==='H'||c.s==='D';return'<div class="mc-c'+(red?' red':'')+(cls?' '+cls:'')+'" data-id="'+c.id+'"><span class="mc-r">'+rn(c.r)+'<i>'+SYM[c.s]+'</i></span><span class="mc-sb">'+SYM[c.s]+'</span></div>';}
+function backHTML(cls){return'<div class="mc-c mc-back'+(cls?' '+cls:'')+'"></div>';}
+
+const CATN=['하이카드','원페어','투페어','트리플','스트레이트','플러시','풀하우스','포카드','스트레이트 플러시','로열 스트레이트 플러시'];
+function straightTop(mask,korean){for(let t=14;t>=6;t--){let ok=true;for(let k=0;k<5;k++)if(!(mask&(1<<(t-k)))){ok=false;break;}if(ok)return[t,1];}
+  if((mask&(1<<14))&&(mask&(1<<2))&&(mask&(1<<3))&&(mask&(1<<4))&&(mask&(1<<5)))return korean?[14,0]:[5,1];return null;}
+function evalHand(cards,korean){
+  const cnt=new Array(15).fill(0),bySuit={S:[],H:[],D:[],C:[]};let mask=0;
+  for(let i=0;i<cards.length;i++){const c=cards[i];cnt[c.r]++;bySuit[c.s].push(c.r);mask|=1<<c.r;}
+  let fs=null;for(const s in bySuit)if(bySuit[s].length>=5){fs=s;break;}
+  if(fs){let m=0;bySuit[fs].forEach(function(r){m|=1<<r;});const st=straightTop(m,korean);if(st){const roy=st[0]===14&&st[1]===1;return pack(roy?9:8,[st[0],st[1]],fs,korean,st[1]===0);}}
+  const groups=[];for(let r=14;r>=2;r--)if(cnt[r])groups.push([cnt[r],r]);
+  groups.sort(function(a,b){return b[0]-a[0]||b[1]-a[1];});
+  if(groups[0][0]===4){const k=groups.filter(function(g){return g[1]!==groups[0][1];}).map(function(g){return g[1];});return pack(7,[groups[0][1],k[0]||0]);}
+  const trips=groups.filter(function(g){return g[0]>=3;}).map(function(g){return g[1];}),pairs=groups.filter(function(g){return g[0]===2;}).map(function(g){return g[1];});
+  if(trips.length&&(trips.length>1||pairs.length)){const t=trips[0];const p=Math.max(trips[1]||0,pairs[0]||0);return pack(6,[t,p]);}
+  if(fs){const fr=bySuit[fs].slice().sort(function(a,b){return b-a;}).slice(0,5);return pack(5,fr,fs,korean);}
+  const st=straightTop(mask,korean);if(st)return pack(4,[st[0],st[1]],null,korean,st[1]===0);
+  const singles=groups.filter(function(g){return g[0]===1;}).map(function(g){return g[1];});
+  if(trips.length)return pack(3,[trips[0]].concat(singles.slice(0,2)));
+  if(pairs.length>=2){const rest=singles.concat(pairs.slice(2)).sort(function(a,b){return b-a;});return pack(2,[pairs[0],pairs[1],rest[0]||0]);}
+  if(pairs.length===1)return pack(1,[pairs[0]].concat(singles.slice(0,3)));
+  return pack(0,singles.slice(0,5));
+  function pack(cat,tb,suit,kor,back){let v=cat;for(let i=0;i<5;i++)v=v*16+(tb[i]||0);
+    let sr=0;if(korean){let key=tb[0];if(cat===4||cat===8||cat===9)key=back?14:tb[0];if(suit)sr=SUITRANK[suit];else{let best=-1;cards.forEach(function(c){if(c.r===key&&SUITRANK[c.s]>best)best=SUITRANK[c.s];});sr=Math.max(0,best);}}
+    v=v*4+sr;return{v:v,cat:cat,back:!!back,top:tb[0],t2:tb[1]};}
+}
+function handName(h,korean){if(!h)return'';if(h.cat===8&&h.back)return'백스트레이트 플러시';if(h.cat===4&&h.back)return'백스트레이트';if(h.cat===4&&h.top===14&&korean)return'마운틴';
+  if(h.cat===1)return rn(h.top)+' 원페어';if(h.cat===2)return rn(h.top)+'·'+rn(h.t2)+' 투페어';if(h.cat===6)return rn(h.top)+' 풀하우스';if(h.cat===3)return rn(h.top)+' 트리플';if(h.cat===7)return rn(h.top)+' 포카드';if(h.cat===0)return rn(h.top)+' 하이카드';return CATN[h.cat];}
+function best5(cards,korean){if(cards.length<=5)return cards.slice();let best=null,bv=-1;const n=cards.length;
+  for(let a=0;a<n;a++)for(let b=a+1;b<n;b++){const pick=cards.filter(function(_,i){return i!==a&&i!==b;}).slice(0,n-2);if(n===7){const h=evalHand(pick,korean);if(h.v>bv){bv=h.v;best=pick;}}}
+  if(n===6){for(let a=0;a<6;a++){const pick=cards.filter(function(_,i){return i!==a;});const h=evalHand(pick,korean);if(h.v>bv){bv=h.v;best=pick;}}}
+  return best||cards.slice(0,5);}
+function usedIds(cards,korean){const h=evalHand(cards,korean);const b=best5(cards,korean);const cnt={};b.forEach(function(c){cnt[c.r]=(cnt[c.r]||0)+1;});
+  if(h.cat===0)return b.filter(function(c){return c.r===h.top;}).map(function(c){return c.id;});
+  if(h.cat===1||h.cat===2||h.cat===3||h.cat===7)return b.filter(function(c){return cnt[c.r]>=2;}).map(function(c){return c.id;});
+  return b.map(function(c){return c.id;});}
+
+function equity(mine,board,oppKnown,nOpp,unknownPer,boardTo,iters,korean,rng){
+  rng=rng||Math.random;const used={};mine.concat(board).forEach(function(c){used[c.id]=1;});oppKnown.forEach(function(k){k.forEach(function(c){used[c.id]=1;});});
+  const rest=[];for(let s=0;s<4;s++)for(let r=2;r<=14;r++){const id=s*13+(r-2);if(!used[id])rest.push({r:r,s:SUITS[s],id:id});}
+  let win=0;const needB=boardTo-board.length;
+  for(let it=0;it<iters;it++){let n=rest.length;function take(){const j=Math.floor(rng()*n);const c=rest[j];rest[j]=rest[n-1];rest[n-1]=c;n--;return c;}
+    const b=board.slice();for(let k=0;k<needB;k++)b.push(take());
+    const myExtra=[];for(let k=0;k<(unknownPer.mine||0);k++)myExtra.push(take());
+    const mv=evalHand(mine.concat(myExtra,b),korean).v;let best=0,ties=0,lost=false;
+    for(let o=0;o<nOpp;o++){const oc=(oppKnown[o]||[]).slice();for(let k=0;k<unknownPer.opp[o];k++)oc.push(take());const ov=evalHand(oc.concat(b),korean).v;if(ov>mv){lost=true;break;}if(ov===mv)ties++;}
+    if(!lost)win+=1/(ties+1);}
+  return win/iters;}
+
+function sidePots(players){
+  const live=players.map(function(p,i){return{i:i,c:p.contrib,f:p.folded};});
+  const levels=Array.from(new Set(live.filter(function(x){return!x.f&&x.c>0;}).map(function(x){return x.c;}))).sort(function(a,b){return a-b;});
+  const pots=[];let prev=0;
+  levels.forEach(function(L){let amt=0;live.forEach(function(x){amt+=Math.max(0,Math.min(x.c,L)-prev);});const elig=live.filter(function(x){return!x.f&&x.c>=L;}).map(function(x){return x.i;});if(amt>0)pots.push({amt:amt,elig:elig});prev=L;});
+  let extra=0;live.forEach(function(x){if(x.c>prev)extra+=x.c-prev;});if(extra&&pots.length)pots[pots.length-1].amt+=extra;
+  return pots;}
+
+const CSS=`
+.mc{position:relative;max-width:760px;margin:0 auto;font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic",sans-serif;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;color:#0f172a;--cw:54px;--ch:76px}
+@media(max-width:520px){.mc{--cw:44px;--ch:62px}}
+@media(max-width:430px){#mimmi-sevenpoker .mc-me{--cw:39px;--ch:55px}}
+.mc button{font-family:inherit;line-height:1.2;text-transform:none;letter-spacing:0;margin:0;box-shadow:none}
+.mc-tabs{display:flex;gap:4px;margin-bottom:6px}
+.mc-tabs button{flex:1;padding:9px 2px;font-size:13.5px;border:0;border-radius:10px;background:#e2e8f0;color:#334155;cursor:pointer;font-weight:600}
+.mc-tabs button.is-on{background:#0f766e;color:#fff}
+.mc-bar{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#475569;margin-bottom:6px;padding:0 2px;gap:6px;flex-wrap:wrap}
+.mc-bar b{color:#0f172a}
+.mc-table{position:relative;background:radial-gradient(ellipse at center,#1f7a55 0%,#14583d 75%);border-radius:18px;padding:10px 8px;min-height:300px;box-shadow:inset 0 0 0 6px #0f3d2b,0 4px 12px rgba(15,23,42,.25);color:#ecfdf5}
+.mc-c{position:relative;flex:none;width:var(--cw);height:var(--ch);border-radius:7px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);color:#0f172a;box-sizing:border-box;border:1px solid #cbd5e1;overflow:hidden}
+.mc-c.red{color:#dc2626}
+.mc-r{position:absolute;top:3px;left:4px;font-size:calc(var(--cw)*.3);font-weight:800;line-height:.95;display:flex;flex-direction:column;align-items:center}
+.mc-r i{font-style:normal;font-size:.8em}
+.mc-sb{position:absolute;right:4px;bottom:2px;font-size:calc(var(--cw)*.52);line-height:1}
+.mc-back{background:repeating-linear-gradient(45deg,#b91c1c 0 5px,#dc2626 5px 10px);border:3px solid #fff}
+.mc-c.sm{--cw:30px;--ch:42px;width:30px;height:42px;border-radius:4px}
+.mc-c.sm .mc-r{font-size:11px;top:2px;left:3px}.mc-c.sm .mc-sb{font-size:14px;right:2px;bottom:1px}
+.mc-c.sm.mc-back{border-width:2px}
+.mc-c.dim{filter:brightness(.6)}
+.mc-c.hl{box-shadow:0 0 0 2px #facc15,0 2px 6px rgba(0,0,0,.4)}
+.mc-c.up{transform:translateY(-6px)}
+.mc-c.new{animation:mcin .25s ease}
+@keyframes mcin{from{opacity:0;transform:translateY(-14px) scale(.9)}to{opacity:1;transform:none}}
+.mc-row{display:flex;justify-content:center;gap:4px;flex-wrap:nowrap}
+.mc-grp{display:flex;flex-direction:column;align-items:center;gap:3px}
+.mc-grp>span{font-size:11px;font-weight:700;color:#64748b;letter-spacing:.5px}
+.mc-grp.hid .mc-row{padding:4px 5px;border-radius:10px;background:#e2e8f0;box-shadow:inset 0 0 0 1.5px #cbd5e1}
+.mc-grp.opn .mc-row{padding:4px 5px}
+.mc-row.ov .mc-c+.mc-c{margin-left:calc(var(--cw)*-.35)}
+.mc-row.ov .mc-c.sm+.mc-c.sm{margin-left:-14px}
+.mc-seats{display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.mc-seat.fx{height:116px;overflow:visible}
+.mc-seat{flex:1 1 30%;max-width:180px;min-width:92px;background:rgba(0,0,0,.18);border:2px solid transparent;border-radius:12px;padding:5px 4px;text-align:center;position:relative;box-sizing:border-box}
+.mc-seat.turn{border-color:#facc15;background:rgba(250,204,21,.15)}
+.mc-seat.out{opacity:.45}
+.mc-seat.win{border-color:#4ade80;background:rgba(74,222,128,.18)}
+.mc-nm{font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-ch{font-size:11.5px;color:#d1fae5}
+.mc-act{display:inline-block;margin-top:3px;font-size:11px;font-weight:700;background:#fff;color:#0f172a;border-radius:999px;padding:1px 8px;min-height:14px}
+.mc-act.e{background:transparent}.mc-act.f{background:#64748b;color:#fff}.mc-act.r{background:#f97316;color:#fff}.mc-act.a{background:#dc2626;color:#fff}
+.mc-dl{position:absolute;top:-7px;left:-5px;background:#fff;color:#0f172a;border-radius:50%;width:18px;height:18px;font-size:10px;font-weight:900;line-height:18px;text-align:center}
+.mc-bet{position:absolute;bottom:-9px;right:-4px;background:#facc15;color:#422006;font-size:11px;font-weight:800;border-radius:999px;padding:1px 7px}
+.mc-mid{display:flex;flex-direction:column;align-items:center;gap:6px;margin:12px 0}
+.mc-pot{background:rgba(0,0,0,.3);border-radius:999px;padding:3px 12px;font-size:13px;font-weight:700;color:#fef9c3}
+.mc-msg{min-height:42px;max-height:42px;overflow:hidden;display:flex;align-items:center;justify-content:center;text-align:center;font-size:14px;word-break:keep-all;line-height:1.45}
+.mc-msg.good{color:#bbf7d0;font-weight:700}.mc-msg.bad{color:#fecaca;font-weight:700}
+.mc-me:empty,.mc-acts:empty{display:none}
+.mc.ingame .mc-me{min-height:var(--meh,0);box-sizing:border-box;display:flex;flex-direction:column;justify-content:center}
+.mc.ingame .mc-acts{min-height:var(--ach,0);align-content:flex-start}
+.mc.ingame .mc-acts button:only-child{min-height:var(--ach)}
+.mc.ingame .mc-me:empty,.mc.ingame .mc-acts:empty{display:flex}
+.mc-tbar{position:absolute;left:12px;right:44px;top:6px;height:5px;background:#e2e8f0;border-radius:5px}
+.mc-tbar i{display:block;height:100%;background:#f59e0b;border-radius:5px;transition:width .2s linear}
+.mc-tbar b{position:absolute;right:-34px;top:-5px;font-size:11.5px;color:#b45309;font-weight:800}
+.mc-me{position:relative;margin-top:8px;padding:10px 6px 8px;border-radius:14px;background:#f1f5f9;border:2px solid transparent;text-align:center}
+.mc-me.turn{border-color:#2563eb;background:#eff6ff}
+.mc-me .mc-row{min-height:var(--ch);padding-top:6px}
+.mc-meinfo{display:flex;justify-content:space-between;font-size:13px;color:#334155;margin-top:6px;padding:0 4px;gap:6px}
+.mc-meinfo b{color:#0f172a}
+.mc-help{height:76px;box-sizing:border-box;overflow:hidden;font-size:12.5px !important;line-height:1.45 !important;}
+.mc-help.blank{visibility:hidden}
+.mc-hand{background:#0f172a;color:#fde047;font-weight:800;font-size:15px;padding:4px 12px;border-radius:999px;white-space:nowrap}
+.mc-hand small{color:#cbd5e1;font-weight:600;font-size:11px;margin-right:5px}
+.mc-meinfo{align-items:center}
+.mc-help{margin-top:6px;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:6px 10px;font-size:13px;color:#78350f;line-height:1.5;word-break:keep-all;text-align:left}
+.mc-help b{color:#92400e}
+.mc-help .eq{display:inline-block;min-width:44px;font-weight:800;color:#b45309}
+.mc-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.mc-acts button{flex:1 1 22%;min-width:64px;padding:12px 4px;font-size:14.5px;font-weight:700;border:0;border-radius:12px;background:#0f766e;color:#fff;cursor:pointer}
+.mc-acts button.f{background:#64748b}.mc-acts button.r{background:#ea580c}.mc-acts button.a{background:#dc2626}.mc-acts button.b{background:#2563eb}
+.mc-acts button.rec{box-shadow:0 0 0 3px #facc15}
+.mc-acts button.go,.mc-float button{background:linear-gradient(180deg,#fbbf24,#f59e0b);color:#422006;box-shadow:0 4px 0 #b45309}
+.mc-float{position:absolute;left:0;right:0;bottom:14px;display:flex;justify-content:center;z-index:6;pointer-events:none}
+.mc-float button{pointer-events:auto;padding:14px 34px;font-size:18px;font-weight:900;border:0;border-radius:999px;cursor:pointer;animation:mcpulse 1.4s ease-in-out infinite}
+.mc-float button small{display:block;font-size:11.5px;font-weight:700;opacity:.8;margin-top:2px}
+.mc-start{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(6,40,28,.55);border-radius:18px;z-index:6}
+.mc-start.late{background:rgba(6,40,28,.35);animation:mcfade .3s ease 1.3s both}
+@keyframes mcfade{from{opacity:0;visibility:hidden}to{opacity:1;visibility:visible}}
+.mc-start>div{background:#fff;color:#0f172a;border-radius:18px;padding:20px 18px;text-align:center;max-width:300px;width:86%;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.mc-start b{display:block;font-size:20px;color:#065f46;margin-bottom:6px}
+.mc-start p{font-size:14px;color:#334155;margin:0 0 16px;line-height:1.6;word-break:keep-all}
+.mc-start button.sub{margin-top:8px;padding:11px;font-size:14px;font-weight:700;background:#e2e8f0;color:#334155;box-shadow:none}
+.mc-start button{width:100%;padding:14px;font-size:18px;font-weight:900;border:0;border-radius:14px;cursor:pointer;background:linear-gradient(180deg,#fbbf24,#f59e0b);color:#422006;box-shadow:0 4px 0 #b45309}
+@keyframes mcpulse{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}
+.mc-acts button:disabled{background:#cbd5e1;color:#64748b;cursor:default;box-shadow:none}
+.mc-acts small{display:block;font-size:11px;font-weight:600;opacity:.85;margin-top:2px}
+.mc-tools{display:flex;justify-content:center;gap:6px;margin-top:8px;flex-wrap:wrap}
+.mc-tools button{padding:7px 12px;font-size:13px;border:0;border-radius:8px;background:#e2e8f0;color:#334155;cursor:pointer}
+.mc-tools button.is-off{color:#94a3b8}
+.mc-ov{position:absolute;inset:0;display:flex;align-items:flex-start;justify-content:center;background:rgba(15,23,42,.55);border-radius:18px;padding:12px;box-sizing:border-box;overflow:auto;z-index:10}
+.mc-ov[hidden]{display:none}.mc-ov{container-type:inline-size}.mc-ranks .mc-rk{padding:4px 6px!important;gap:6px!important}.mc-ranks .mc-rk>div:last-child{display:flex;flex:none}.mc-ranks .mc-c.sm{--cw:22px;--ch:31px;width:22px;height:31px;margin-left:-5px}.mc-ranks .mc-c.sm:first-child{margin-left:0}.mc-ranks .mc-c.sm .mc-r{font-size:9.5px;top:1px;left:2px}.mc-ranks .mc-c.sm .mc-sb{font-size:11px}@container (max-width:479px){.mc-ranks .mc-rk{padding:3px 6px!important}.mc-ranks .mc-rk>div:nth-child(2)>div:nth-child(2){display:none}.mc-panel:has(.mc-ranks){padding:12px 10px}}.mc-ref .mc-stat:last-child{grid-column:1/-1;grid-template-columns:1fr 1fr!important}@container (min-width:600px){.mc-panel:has(.mc-ranks),.mc-panel:has(.mc-ref){max-width:680px}.mc-ranks{display:grid;grid-template-columns:1fr 1fr;column-gap:8px}.mc-ranks .mc-rk{background:#f8fafc}.mc-ref{display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:start}.mc-ref .mc-stat{margin:0}.mc-ref .mc-sub{grid-column:1/-1;margin:2px 0}.mc-panel:has(.mc-ranks) .mc-btns,.mc-panel:has(.mc-ref) .mc-btns{flex-direction:row;justify-content:center}.mc-panel:has(.mc-ranks) .mc-btns button,.mc-panel:has(.mc-ref) .mc-btns button{min-width:160px}}
+.mc-panel{background:#fff;color:#0f172a;border-radius:16px;padding:16px 14px;width:100%;max-width:340px;text-align:center;box-sizing:border-box;margin:auto}
+.mc-title{font-size:21px;font-weight:800;color:#065f46}
+.mc-title.bad{color:#b91c1c}
+.mc-sub{font-size:13px;color:#64748b;margin:4px 0 10px;word-break:keep-all;line-height:1.55}
+.mc-stat{display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:12.5px;color:#475569;background:#f8fafc;border-radius:10px;padding:8px;margin-bottom:6px;text-align:left}
+.mc-stat b{color:#0f172a}
+.mc-btns{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.mc-btns button{padding:11px;font-size:14px;border:0;border-radius:10px;background:#e2e8f0;color:#0f172a;cursor:pointer}
+.mc-btns button.is-main{background:#059669;color:#fff;font-weight:700}
+.mc-seg{text-align:left;margin-top:9px}
+.mc-seg>span{font-size:12px;color:#64748b}
+.mc-seg>div{display:flex;gap:4px;margin-top:4px;flex-wrap:wrap}
+.mc-seg button{flex:1;padding:8px 2px;font-size:12.5px;border:0;border-radius:8px;background:#e2e8f0;color:#334155;cursor:pointer}
+.mc-seg button.is-on{background:#059669;color:#fff;font-weight:700}
+.mc-les{display:flex;flex-direction:column;gap:6px;text-align:left}
+.mc-les button{display:flex;align-items:center;gap:8px;padding:10px;border:0;border-radius:10px;background:#f1f5f9;color:#0f172a;font-size:13.5px;cursor:pointer;text-align:left}
+.mc-les button b{flex:none;width:24px;height:24px;border-radius:50%;background:#cbd5e1;color:#fff;font-size:12px;display:flex;align-items:center;justify-content:center}
+.mc-les button.done b{background:#059669}
+.mc-q{margin-top:8px;background:#fff;color:#0f172a;border-radius:12px;padding:10px;font-size:14px;line-height:1.55;word-break:keep-all}
+.mc-q b{color:#0f766e}
+.mc-opts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.mc-opts button{padding:11px 4px;font-size:14px;font-weight:700;border:0;border-radius:10px;background:#0f766e;color:#fff;cursor:pointer}
+.mc-opts button.ok{background:#16a34a}.mc-opts button.no{background:#94a3b8}
+.mc-foot{text-align:center;font-size:14px;color:#94a3b8;margin-top:8px}
+`;
+function injectCSS(){if(!document.getElementById('mc-agecss')){const a=document.createElement('style');a.id='mc-agecss';a.textContent='.mc-note{text-align:center;font-size:11.5px;color:#94a3b8;margin-top:6px;line-height:1.4}.mc-age{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.82);border-radius:18px;padding:16px;box-sizing:border-box}.mc-age-box{background:#fff;border-radius:16px;padding:20px 18px 16px;max-width:340px;width:100%;text-align:center;box-shadow:0 12px 30px rgba(0,0,0,.3)}.mc-age-t{font-size:17px;font-weight:800;color:#0f172a;margin-bottom:8px}.mc-age-d{font-size:13.5px;line-height:1.6;color:#475569;margin-bottom:14px;word-break:keep-all}.mc-age-b{display:flex;gap:8px}.mc-age-b button{flex:1;border:0;border-radius:10px;padding:11px 6px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit}.mc-age-b .no{background:#e2e8f0;color:#334155}.mc-age-b .ok{flex:1.4;background:#2563eb;color:#fff}';document.head.appendChild(a);}if(document.getElementById('mc-css'))return;const s=document.createElement('style');s.id='mc-css';s.textContent=CSS;document.head.appendChild(s);}
+
+function makeShell(root,tabs){
+  injectCSS();root.classList.add('mc');root.innerHTML='';
+  const tabEl=el('div','mc-tabs');const bar=el('div','mc-bar');const table=el('div','mc-table');const ov=el('div','mc-ov');ov.hidden=true;
+  const me=el('div','mc-me');const acts=el('div','mc-acts');const tools=el('div','mc-tools');
+  [tabEl,bar,table,me,acts,tools].forEach(function(e){root.appendChild(e);});
+  const note=el('div','mc-note','현금 없는 연습용 칩 · 충전·환전 없음 · 만 19세 이상');root.appendChild(note);
+  if(!store.get('mimmi_adult19',false)){
+    const g=el('div','mc-age','<div class="mc-age-box"><div class="mc-age-t">만 19세 이상 이용 게임</div><div class="mc-age-d">칩을 걸고 하는 카드 게임이라 만 19세 이상만 이용할 수 있어요.<br>칩은 현금이 아니며 충전·환전이 없습니다.</div><div class="mc-age-b"><button type="button" class="no">나가기</button><button type="button" class="ok">만 19세 이상입니다</button></div></div>');
+    g.querySelector('.ok').addEventListener('click',function(){store.set('mimmi_adult19',true);g.remove();});
+    g.querySelector('.no').addEventListener('click',function(){if(history.length>1)history.back();else location.href='/';});
+    root.appendChild(g);
+  }
+  ov.addEventListener('scroll',function(){ov._st=ov.scrollTop;});
+  const tb={};tabs.forEach(function(t){const b=el('button','',t[1]);b.type='button';b.dataset.k=t[0];tabEl.appendChild(b);tb[t[0]]=b;});
+  return{tabEl:tabEl,tabBtns:tb,bar:bar,table:table,ov:ov,me:me,acts:acts,tools:tools,
+    setTab:function(k){for(const x in tb)tb[x].classList.toggle('is-on',x===k);},
+    panel:function(html,btns,keep){ov.innerHTML='';const p=el('div','mc-panel',html);if(btns&&btns.length){const w=el('div','mc-btns');btns.forEach(function(b){const x=el('button',b.main?'is-main':'',b.t);x.type='button';x.onclick=function(){sClick();b.f();};w.appendChild(x);});p.appendChild(w);}ov.appendChild(p);if(ov.parentNode!==table)table.appendChild(ov);ov.hidden=false;{const need=p.offsetHeight+30;if(!keep)table.style.minHeight=need+'px';else{ov._st=0;ov.scrollTop=0;if(need>table.clientHeight){if(!ov._grown){ov._pm=table.style.minHeight;ov._grown=1;}table.style.minHeight=need+'px';}}}return p;},
+    keep:function(){if(!ov.hidden){table.appendChild(ov);ov.scrollTop=ov._st||0;}},
+    close:function(){ov.hidden=true;if(ov._grown){table.style.minHeight=ov._pm||'';ov._grown=0;}if(!root.classList.contains('ingame'))table.style.minHeight='';}};
+}
+function seg(label,cur,opts,on){const w=el('div','mc-seg');w.appendChild(el('span','',label));const r=el('div');opts.forEach(function(o){const b=el('button',o[0]===cur?'is-on':'',o[1]);b.type='button';b.onclick=function(){r.querySelectorAll('button').forEach(function(x){x.classList.remove('is-on');});b.classList.add('is-on');on(o[0]);};r.appendChild(b);});w.appendChild(r);return w;}
+function statHTML(st,extra){const wr=st.hands?Math.round(st.wins/st.hands*100):0;let h='<div class="mc-stat"><span>판 수 <b>'+fmt(st.hands)+'</b></span><span>승률 <b>'+wr+'%</b></span><span>최고 칩 <b>'+fmt(st.best)+'</b></span><span>최다 연승 <b>'+st.maxStreak+'</b></span><span>현재 연승 <b>'+st.streak+'</b></span><span>무료 리필 <b>'+st.refills+'회</b></span>';if(extra)h+=extra;return h+'</div>';}
+function floatBtn(delay,title,desc,label,k){return'<div class="mc-start'+(delay?' late':'')+'"><div>'+(title?'<b>'+title+'</b>':'')+(desc?'<p>'+desc+'</p>':'')+'<button type="button" data-a="'+(k||'next')+'">'+label+'</button></div></div>';}
+function rankHTML(korean,cur){
+  function cs(str){return str.split(' ').map(function(x){const m=x.match(/^(10|[2-9JQKA])([SHDC])$/);const r={J:11,Q:12,K:13,A:14}[m[1]]||+m[1];return cardHTML({r:r,s:m[2],id:-1},'sm');}).join('');}
+  const rows=[[9,'로열 스트레이트 플러시','AS KS QS JS 10S','같은 무늬 10·J·Q·K·A']];
+  if(korean)rows.push([8,'백스트레이트 플러시','AH 2H 3H 4H 5H','같은 무늬 A·2·3·4·5']);
+  rows.push([8,'스트레이트 플러시','9H 8H 7H 6H 5H','같은 무늬 연속 5장'],[7,'포카드','KS KH KD KC 3S','같은 숫자 4장'],[6,'풀하우스','QS QH QD 7C 7D','트리플 + 원페어'],[5,'플러시','AD JD 8D 6D 2D','같은 무늬 5장']);
+  if(korean)rows.push([4,'마운틴','AS KH QD JC 10S','10·J·Q·K·A 스트레이트'],[4,'백스트레이트','AC 2D 3H 4S 5C','A·2·3·4·5 스트레이트']);
+  rows.push([4,'스트레이트','10S 9H 8D 7C 6S',korean?'숫자 연속 5장':'숫자 연속 5장 (A·2·3·4·5가 가장 낮음)'],[3,'트리플','8S 8H 8D KC 4S','같은 숫자 3장'],[2,'투페어','JS JH 5D 5C AS','페어 2개'],[1,'원페어','10S 10H AD 7C 3S','같은 숫자 2장'],[0,'하이카드','AS JH 8D 5C 2S','아무 조합 없음']);
+  let h='<div class="mc-ranks" style="text-align:left;margin-top:6px">';
+  rows.forEach(function(r,i){const on=cur===r[0]&&r[1]!=='백스트레이트 플러시'&&r[1]!=='마운틴'&&r[1]!=='백스트레이트';h+='<div class="mc-rk" style="display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:10px;'+(on?'background:#fef3c7;box-shadow:inset 0 0 0 2px #f59e0b':(i%2?'':'background:#f8fafc'))+'"><b style="flex:none;width:18px;color:#94a3b8;font-size:12px">'+(i+1)+'</b><div style="flex:1;min-width:0"><div style="font-size:13.5px;font-weight:800">'+r[1]+(on?' ← 지금 내 패':'')+'</div><div style="font-size:11.5px;color:#64748b">'+r[3]+'</div></div><div class="mc-row ov" style="flex:none">'+cs(r[2])+'</div></div>';});
+  h+='</div><div class="mc-sub" style="margin-top:8px">일곱 장 중 가장 좋은 다섯 장으로 판정합니다. 같은 족보면 높은 숫자, 그다음 키커를 비교합니다.'+(korean?' 숫자까지 같으면 ♠ ◆ ♥ ♣ 순서의 무늬 서열로 가립니다.':' 숫자까지 같으면 판돈을 나눕니다.')+'</div>';
+  return h;}
+let turnTmr=null,tEnd=0,tSec=0;
+function startTurnTimer(sec,onExpire){clearTurnTimer();if(!sec)return;tSec=sec;tEnd=Date.now()+sec*1000;
+  turnTmr=setInterval(function(){const left=Math.max(0,tEnd-Date.now());const i=root.querySelector('.mc-tbar i'),b=root.querySelector('.mc-tbar b');if(i)i.style.width=(left/(tSec*1000)*100)+'%';if(b)b.textContent=Math.ceil(left/1000)+'초';if(left<=0){clearTurnTimer();onExpire();}},200);}
+function clearTurnTimer(){if(turnTmr){clearInterval(turnTmr);turnTmr=null;}tEnd=0;}
+function tbarHTML(){if(!tEnd)return'';const left=Math.max(0,tEnd-Date.now());return'<div class="mc-tbar"><i style="width:'+(left/(tSec*1000)*100)+'%"></i><b>'+Math.ceil(left/1000)+'초</b></div>';}
+function newStats(){return{hands:0,wins:0,best:0,streak:0,maxStreak:0,refills:0};}
+function recordHand(st,won,chips){st.hands++;if(won){st.wins++;st.streak++;if(st.streak>st.maxStreak)st.maxStreak=st.streak;}else st.streak=0;if(chips>st.best)st.best=chips;}
+const AINAMES=['민준','서연','도윤','지우','하준','수아','시우','하린','예준','지아','주원','윤서','건우','채원','우진','소율'];
+const UI=makeShell(root,[['play','🃏 게임'],['daily','📅 오늘의 판'],['learn','🎓 연습·레슨'],['rec','📊 기록']]);
+const DEF={decks:6,h17:false,sur:false,pay:1.5,ai:true};
+let opt=Object.assign({},DEF,store.get('mbj_opt',{}));
+let help=store.get('mbj_help',true);
+let st=Object.assign(newStats(),{bj:0,dec:0,good:0,drillBest:0},store.get('mbj_stats',{}));
+if(!document.getElementById('mc-chipcss')){const cs=document.createElement('style');cs.id='mc-chipcss';cs.textContent='.mc-chipbtn{position:relative;width:58px!important;height:58px!important;min-width:0!important;padding:0!important;margin:0!important;border:0!important;border-radius:50%!important;cursor:pointer;color:#fff!important;background:radial-gradient(circle,var(--c) 0 52%,rgba(255,255,255,.95) 53% 57%,var(--c) 58% 64%,transparent 65%),repeating-conic-gradient(#fff 0 13deg,var(--c) 13deg 45deg)!important;box-shadow:0 3px 6px rgba(15,23,42,.35),inset 0 0 0 2px rgba(0,0,0,.15)!important;display:inline-flex!important;align-items:center;justify-content:center;transition:transform .1s;line-height:1!important;flex:0 0 auto}.mc-chipbtn:hover{transform:translateY(-2px)}.mc-chipbtn:active{transform:translateY(1px)}.mc-chipbtn span{font-size:15px;font-weight:900;white-space:nowrap;letter-spacing:-.5px;text-shadow:0 1px 2px rgba(0,0,0,.4);color:#fff}.mc-chipreset{height:58px!important;padding:0 16px!important;margin:0!important;border:0!important;border-radius:12px!important;background:#e2e8f0!important;color:#334155!important;font-size:13px!important;font-weight:700;cursor:pointer;line-height:1.2!important}.mc-chipreset:hover{background:#cbd5e1!important;color:#0f172a!important}';document.head.appendChild(cs);}
+if(!document.getElementById('mbj-aicss')){const ac2=document.createElement('style');ac2.id='mbj-aicss';ac2.textContent='#mimmi-blackjack .mc-dn{display:inline-block;margin-left:6px;font-size:11px;font-weight:800;padding:1px 7px;border-radius:999px;background:rgba(0,0,0,.25);color:#e2e8f0}#mimmi-blackjack .mc-dn.up{background:#dc2626;color:#fff}#mimmi-blackjack .mc-dn.dn{background:#16a34a;color:#fff}#mimmi-blackjack .mc-ai3{flex-wrap:nowrap;align-items:stretch}#mimmi-blackjack .mc-ai3 .mc-seat.ai,#mimmi-blackjack .mc-ai3 .mc-seat.me0{flex:0 1 27%;min-width:0;max-width:150px}#mimmi-blackjack .mc-ai3 .mc-seat:not(.ai){flex:1 1 40%;min-width:0}#mimmi-blackjack .mc-wait{font-size:11.5px;color:#a7f3d0;margin-top:10px}#mimmi-blackjack .mc-seat.ai .mc-row{margin-top:4px;justify-content:center}#mimmi-blackjack .mc-seat.ai .mc-row .mc-c.sm{margin-left:0}#mimmi-blackjack .mc-seat.ai .mc-row .mc-c.sm+.mc-c.sm{margin-left:-11px}#mimmi-blackjack .mc-seat.ai .mc-row.many .mc-c.sm+.mc-c.sm{margin-left:-15px}';document.head.appendChild(ac2);}
+let chips=store.get('mbj_chips',1000);
+let lessonsDone=store.get('mbj_les',{});
+let ais=store.get('mbj_ai',null),aiCur=-1,dnet=store.get('mbj_dnet',{day:'',v:0}),lastNet=0,tab='play',rng=Math.random,shoe=[],phase='bet',bet=store.get('mbj_lastbet',50),hands=[],cur=0,dealer=[],holeShown=false,ins=0,msgTxt='',msgCls='',timers=[],daily=null,lesson=null,drill=null;
+function T(fn,ms){const t=setTimeout(function(){timers.splice(timers.indexOf(t),1);fn();},ms);timers.push(t);}
+function clearT(){timers.forEach(clearTimeout);timers=[];}
+function save(){store.set('mbj_stats',st);if(!daily)store.set('mbj_chips',chips);}
+function val(c){return c.r===14?11:c.r>=10?10:c.r;}
+function total(cs){let t=0,a=0;cs.forEach(function(c){t+=val(c);if(c.r===14)a++;});while(t>21&&a){t-=10;a--;}return{t:t,soft:a>0};}
+function isBJ(h){return h.cards.length===2&&total(h.cards).t===21&&!h.split;}
+function newShoe(){shoe=[];for(let d=0;d<opt.decks;d++)shoe=shoe.concat(newDeck(rng));shoe.cut=Math.floor(shoe.length*0.25);}
+function draw(){if(!shoe.length)newShoe();return shoe.pop();}
+function upVal(){return val(dealer[0]);}
+function strat(h,canDbl,canSplit,canSur){
+  const tt=total(h.cards),t=tt.t,d=upVal(),c=h.cards;
+  if(canSur&&!tt.soft&&!(c.length===2&&c[0].r===c[1].r&&c[0].r===8)){if(t===16&&(d>=9))return['R','이길 확률이 매우 낮은 패라 절반만 잃고 끝내는 편이 손해가 적습니다'];if(t===15&&d===10)return['R','10을 상대로 하드 15는 서렌더가 가장 손해가 적습니다'];}
+  if(canSplit&&c.length===2&&val(c[0])===val(c[1])){const p=c[0].r===14?11:val(c[0]);
+    if(p===11||p===8)return['P',p===11?'A 두 장은 항상 나눠 각각 21을 노립니다':'8·8은 최악의 16이라 항상 나눕니다'];
+    if(p===9&&(d<=6||d===8||d===9))return['P','9·9는 딜러 7·10·A가 아니면 나눕니다'];
+    if((p===7||p===2||p===3)&&d<=7)return['P','딜러가 약한 카드일 때 낮은 페어는 나눠서 이득을 봅니다'];
+    if(p===6&&d<=6)return['P','6·6은 딜러 2~6을 상대로 나눕니다'];
+    if(p===4&&(d===5||d===6))return['P','4·4는 딜러 5·6일 때만 나눕니다'];
+    if(p===10)return['S','20은 이미 강한 패라 나누지 않고 멈춥니다'];}
+  if(tt.soft&&c.length>=2){
+    if(t>=20)return['S','소프트 20 이상은 멈춥니다'];
+    if(t===19){if(opt.h17&&d===6&&canDbl)return['D','딜러가 소프트 17에서 받는 규칙이면 6을 상대로 더블다운합니다'];return['S','소프트 19는 멈춥니다'];}
+    if(t===18){if(d>=3&&d<=6||(opt.h17&&d===2))return canDbl?['D','소프트 18은 딜러가 약할 때 더블다운합니다']:['S','소프트 18은 멈춥니다'];if(d<=8)return['S','소프트 18은 딜러 2·7·8을 상대로 멈춥니다'];return['H','소프트 18도 딜러 9·10·A에는 약해서 한 장 더 받습니다'];}
+    if(t===17&&d>=3&&d<=6&&canDbl)return['D','A가 있어 버스트 걱정이 없으니 딜러가 약할 때 더블다운합니다'];
+    if((t===15||t===16)&&d>=4&&d<=6&&canDbl)return['D','A가 있어 버스트 걱정이 없으니 딜러가 약할 때 더블다운합니다'];
+    if((t===13||t===14)&&d>=5&&d<=6&&canDbl)return['D','딜러 5·6은 가장 약한 카드라 더블다운합니다'];
+    return['H','A를 1점으로 바꿀 수 있어 버스트 걱정 없이 한 장 더 받습니다'];}
+  if(t>=17)return['S','17 이상은 멈춥니다'];
+  if(t>=13)return d<=6?['S','딜러가 버스트하기 쉬운 카드라 멈추고 기다립니다']:['H','딜러가 17 이상을 만들기 쉬워 위험해도 한 장 더 받습니다'];
+  if(t===12)return(d>=4&&d<=6)?['S','딜러 4~6은 버스트가 잦아 12에서 멈춥니다']:['H','12는 버스트 위험이 낮아 한 장 더 받습니다'];
+  if(t===11){if(d<=10||opt.h17)return canDbl?['D','11은 한 장으로 21이 되기 쉬워 판돈을 두 배로 올립니다']:['H','더블다운을 못 할 때는 한 장 더 받습니다'];return['H','딜러 A를 상대로는 11도 그냥 한 장 받습니다'];}
+  if(t===10)return(d<=9&&canDbl)?['D','10은 딜러보다 높은 카드를 받을 확률이 높아 더블다운합니다']:['H','한 장 더 받습니다'];
+  if(t===9)return(d>=3&&d<=6&&canDbl)?['D','9는 딜러 3~6을 상대로 더블다운합니다']:['H','한 장 더 받습니다'];
+  return['H','점수가 낮아 버스트 걱정이 없으니 한 장 더 받습니다'];}
+const ACTN={H:'히트',S:'스탠드',D:'더블다운',P:'스플릿',R:'서렌더'};
+function bustProb(h){const t=total(h.cards);if(t.soft)return 0;const pool=shoe.concat(holeShown?[]:[dealer[1]]).filter(Boolean);if(!pool.length)return 0;let b=0;pool.forEach(function(c){if(t.t+(c.r===14?1:val(c))>21)b++;});return b/pool.length;}
+
+function msg(t,c){msgTxt=t;msgCls=c||'';}
+function setTab(k){root.classList.toggle('ingame',k==='play'||k==='daily');root.style.setProperty('--meh','124px');root.style.setProperty('--ach','57px');clearT();tab=k;UI.setTab(k);UI.close();lesson=null;drill=null;
+  if(k==='play'){daily=null;rng=Math.random;opt=Object.assign({},DEF,store.get('mbj_opt',{}));chips=store.get('mbj_chips',1000);newShoe();phase='bet';hands=[];dealer=[];msg('칩을 고르고 베팅하세요.');render();}
+  else if(k==='daily'){startDaily();}
+  else if(k==='learn'){showLessons();}
+  else if(k==='rec'){showRec();}}
+function startDaily(){const dk=todayKey();opt=Object.assign({},DEF);rng=mulberry(hashStr('bj'+dk));daily={day:dk,n:0,max:10};chips=1000;newShoe();phase='bet';hands=[];dealer=[];msg('오늘의 판은 10판입니다. 모두 같은 카드 순서로 칩을 얼마나 남기는지 겨룹니다.');render();
+  const rec=store.get('mbj_daily',{});if(rec.day===dk)UI.panel('<div class="mc-title">📅 오늘의 판</div><div class="mc-sub">오늘 최고 기록은 <b>'+fmt(rec.best)+'칩</b>입니다. 같은 카드 순서로 다시 도전할 수 있습니다.</div>',[{t:'다시 도전',main:true,f:function(){UI.close();}}]);}
+function aiOn(){return opt.ai&&!daily;}
+function aiSeed(){if(ais&&ais.length===2)return;const p=AINAMES.slice().sort(function(){return Math.random()-0.5;});ais=[{n:p[0],chips:1000},{n:p[1],chips:1000}];store.set('mbj_ai',ais);}
+function aiSwap(){const notes=[];ais.forEach(function(a,i){if(a.chips<10){const used=ais.map(function(x){return x.n;});const pool=AINAMES.filter(function(n){return used.indexOf(n)<0;});const nn=pool[Math.floor(Math.random()*pool.length)];notes.push(a.n+'님이 칩을 다 잃고 일어났습니다. '+nn+'님이 앉았습니다.');ais[i]={n:nn,chips:1000};}});store.set('mbj_ai',ais);return notes;}
+function aiBet(a){const opts=[10,20,50,100,200].filter(function(v){return v<=a.chips;});return opts.length?opts[Math.floor(Math.random()*opts.length)]:0;}
+function dAdd(v){const d=todayKey();if(dnet.day!==d)dnet={day:d,v:0};dnet.v+=v;store.set('mbj_dnet',dnet);}
+function aiTurn(i,cb){const a=ais[i];if(!a.h||a.h.done){cb();return;}aiCur=i;phase='ai';render();
+  function stepA(){const h=a.h,t=total(h.cards).t;if(t>=21){h.done=true;if(t>21){h.bust=true;h.act='버스트';}aiCur=-1;render();T(cb,350);return;}
+    const r=strat(h,h.cards.length===2&&a.chips>=h.bet,false,false)[0];
+    if(r==='D'){a.chips-=h.bet;h.bet*=2;h.dbl=true;h.cards.push(draw());sChip();sDeal();h.act='더블다운';h.done=true;if(total(h.cards).t>21){h.bust=true;h.act='버스트';}render();aiCur=-1;T(cb,600);return;}
+    if(r==='H'){h.cards.push(draw());sDeal();h.act='히트';render();T(stepA,550);return;}
+    h.act='스탠드';h.done=true;aiCur=-1;render();T(cb,450);}
+  T(stepA,550);}
+function canDbl(h){return h.cards.length===2&&chips>=h.bet&&!(h.split&&h.cards[0].r===14);}
+function canSplit(h){return h.cards.length===2&&val(h.cards[0])===val(h.cards[1])&&hands.length<4&&chips>=h.bet&&!(h.split&&h.cards[0].r===14);}
+function canSur(h){return opt.sur&&hands.length===1&&h.cards.length===2;}
+
+function deal(){if(bet>chips){msg('칩이 부족합니다.','bad');render();return;}
+  if(shoe.length<shoe.cut||shoe.length<20)newShoe();
+  chips-=bet;store.set('mbj_lastbet',bet);hands=[{cards:[],bet:bet,done:false}];cur=0;dealer=[];holeShown=false;ins=0;phase='deal';msg('');sChip();
+  let seq;if(aiOn()){aiSeed();const nt=aiSwap();if(nt.length)msg(nt.join(' '));ais.forEach(function(a){const b=aiBet(a);a.chips-=b;a.h=b?{cards:[],bet:b,done:false}:null;});store.set('mbj_ai',ais);
+    const P=function(i){return function(){if(ais[i].h)ais[i].h.cards.push(draw());};},M=function(){hands[0].cards.push(draw());},Dd=function(){dealer.push(draw());};seq=[P(0),M,P(1),Dd,P(0),M,P(1),Dd];}
+  else seq=[function(){hands[0].cards.push(draw());},function(){dealer.push(draw());},function(){hands[0].cards.push(draw());},function(){dealer.push(draw());}];
+  seq.forEach(function(f,i){T(function(){f();sDeal();render();},220*(i+1));});
+  T(afterDeal,220*(seq.length+1));render();}
+function afterDeal(){const d=dealer[0];
+  if(d.r===14&&chips>=Math.floor(bet/2)&&!isBJ(hands[0])){phase='ins';msg('딜러가 A를 보여 줍니다. 인슈어런스(보험)를 걸까요?');render();return;}
+  peek();}
+function peek(){const d=dealer[0];
+  if((d.r===14||val(d)===10)&&total(dealer).t===21){holeShown=true;phase='end';settle();return;}
+  if(ins){msg('딜러는 블랙잭이 아닙니다. 보험금 '+fmt(ins)+'칩을 잃었습니다.','bad');ins=0;}
+  if(aiOn()){aiTurn(0,function(){if(isBJ(hands[0])){hands[0].done=true;next();}else{phase='play';render();}});return;}
+  if(isBJ(hands[0])){holeShown=true;phase='end';settle();return;}
+  phase='play';render();}
+function act(a){const h=hands[cur];if(phase!=='play'||!h)return;
+  const rec=strat(h,canDbl(h),canSplit(h),canSur(h));st.dec++;if(rec[0]===a)st.good++;
+  if(a==='H'){h.cards.push(draw());sDeal();const t=total(h.cards).t;if(t>21){h.done=true;h.bust=true;msg('버스트! '+t+'점','bad');sLose();next();}else if(t===21){h.done=true;next();}}
+  else if(a==='S'){h.done=true;next();}
+  else if(a==='D'){chips-=h.bet;h.bet*=2;h.dbl=true;h.cards.push(draw());sChip();sDeal();if(total(h.cards).t>21){h.bust=true;sLose();}h.done=true;next();}
+  else if(a==='P'){chips-=h.bet;const c2=h.cards.pop();const nh={cards:[c2],bet:h.bet,split:true};h.split=true;hands.splice(cur+1,0,nh);h.cards.push(draw());nh.cards.push(draw());sChip();sDeal();
+    if(h.cards[0].r===14){h.done=true;nh.done=true;next();}else if(total(h.cards).t===21){h.done=true;next();}}
+  else if(a==='R'){h.sur=true;h.done=true;chips+=h.bet/2;next();}
+  save();render();}
+function next(){while(cur<hands.length&&hands[cur].done)cur++;
+  if(cur<hands.length){const h=hands[cur];if(h.cards.length===1){h.cards.push(draw());}if(total(h.cards).t===21)h.done=true;if(h.done){next();return;}render();return;}
+  if(aiOn()&&phase!=='ai2'){phase='ai2';aiTurn(1,function(){phase='ai2';next();});return;}
+  phase='dealer';holeShown=true;render();
+  const live=hands.some(function(h){return!h.bust&&!h.sur;})||(aiOn()&&ais.some(function(a){return a.h&&!a.h.bust;}));
+  function step(){const t=total(dealer);if(live&&(t.t<17||(opt.h17&&t.t===17&&t.soft))){dealer.push(draw());sDeal();render();T(step,480);}else{phase='end';settle();}}
+  T(step,520);}
+function settle(){const dt=total(dealer).t,dBJ=dealer.length===2&&dt===21;let net=0,won=false,lines=[];
+  if(dBJ&&ins){chips+=ins*3;net+=ins*2;lines.push('보험 성공 +'+fmt(ins*2));}
+  else if(ins)net-=ins;
+  hands.forEach(function(h,i){let r,pay=0;const t=total(h.cards).t;
+    if(h.sur){r='서렌더';net-=h.bet/2;}
+    else if(h.bust){r='버스트';net-=h.bet;}
+    else if(isBJ(h)&&!dBJ){r='블랙잭!';pay=h.bet+h.bet*opt.pay;st.bj++;}
+    else if(dBJ&&!isBJ(h)){r='딜러 블랙잭';net-=h.bet;}
+    else if(dBJ&&isBJ(h)){r='푸시';pay=h.bet;}
+    else if(dt>21||t>dt){r='승리';pay=h.bet*2;}
+    else if(t===dt){r='푸시';pay=h.bet;}
+    else{r='패배';net-=h.bet;}
+    if(pay){chips+=pay;net+=pay-h.bet;}h.result=r;if(r==='승리'||r==='블랙잭!')won=true;
+    lines.push((hands.length>1?(i+1)+'번 패 ':'')+r);});
+  let aiNet=0;if(aiOn())ais.forEach(function(a){const h=a.h;if(!h)return;const t=total(h.cards).t;let r,pay=0;
+    if(h.bust)r='버스트';else if(isBJ(h)&&!dBJ){r='블랙잭!';pay=h.bet+h.bet*opt.pay;}else if(dBJ&&!isBJ(h))r='패배';else if(dBJ&&isBJ(h)){r='푸시';pay=h.bet;}else if(dt>21||t>dt){r='승리';pay=h.bet*2;}else if(t===dt){r='푸시';pay=h.bet;}else r='패배';
+    a.chips+=pay;aiNet+=pay-h.bet;h.result=r;});
+  if(aiOn())store.set('mbj_ai',ais);dAdd(-(net+aiNet));
+  lastNet=net;recordHand(st,net>0,chips);save();
+  msg(lines.join(' · ')+(net>0?'  +'+fmt(net):net<0?'  '+fmt(net):'  ±0'),net>0?'good':net<0?'bad':'');
+  if(net>0)sWin();else if(net<0)sLose();
+  phase='end';
+  if(daily){daily.n++;if(daily.n>=daily.max||chips<10){T(endDaily,900);}}
+  render();}
+function endDaily(){if(daily.ended){showDailyEnd();return;}daily.ended=true;const rec=store.get('mbj_daily',{});const first=rec.day!==daily.day;const best=first?chips:Math.max(rec.best,chips);store.set('mbj_daily',{day:daily.day,best:best,tries:(first?0:rec.tries||0)+1});
+  daily.best=best;showDailyEnd();}
+function showDailyEnd(){UI.panel('<div class="mc-title">📅 오늘의 판 끝</div><div class="mc-sub">1,000칩으로 시작해 <b>'+fmt(chips)+'칩</b>을 남겼습니다.<br>오늘 최고 기록 '+fmt(daily.best)+'칩</div>',[{t:'다시 도전',main:true,f:function(){UI.close();startDaily();}},{t:'일반 게임으로',f:function(){setTab('play');}}]);}
+function refill(){chips=1000;st.refills++;save();store.set('mbj_chips',chips);msg('무료 칩 1,000개를 받았습니다. 실제 돈과는 관계가 없습니다.','good');render();}
+
+function handRow(cs,hideSecond){return'<div class="mc-row">'+cs.map(function(c,i){return(hideSecond&&i===1)?backHTML():cardHTML(c);}).join('')+'</div>';}
+function render(){
+  if(tab==='learn'&&(lesson||drill)){renderQuiz();return;}
+  if(tab==='learn'||tab==='rec')return;
+  UI.bar.innerHTML='<span>'+(daily?'📅 오늘의 판 <b>'+Math.min(daily.n+1,daily.max)+'/'+daily.max+'</b>':'🃏 블랙잭')+' · 덱 '+opt.decks+'벌</span><span>보유 칩 <b>'+fmt(chips)+'</b></span>';
+  const dt=dealer.length?(holeShown?total(dealer).t:upVal()):'';
+  const dv=dnet.day===todayKey()?dnet.v:0;let h='<div class="mc-seat'+(phase==='dealer'?' turn':'')+'" style="max-width:none;margin:0 auto 6px"><div class="mc-nm">딜러 '+(dealer.length?'<b>'+dt+(holeShown?'':' + ?')+'</b>':'')+'<span class="mc-dn'+(dv>0?' up':dv<0?' dn':'')+'">딜러 오늘 '+(dv>0?'+':'')+fmt(dv)+'칩</span></div>'+handRow(dealer,!holeShown)+'</div>';
+  h+='<div class="mc-msg '+msgCls+'">'+msgTxt+'</div>';
+  h+='<div class="mc-seats'+(aiOn()&&hands.length<=1?' mc-ai3':'')+'" style="margin-top:8px">';
+  function aiSeat(i){if(!aiOn())return '';aiSeed();const a=ais[i],hd=phase==='bet'?null:a.h;const t=hd&&hd.cards.length?total(hd.cards).t:'';const rs=hd&&hd.result;
+    return '<div class="mc-seat ai'+(phase==='ai'&&aiCur===i?' turn':'')+(rs==='승리'||rs==='블랙잭!'?' win':'')+(hd&&hd.bust?' out':'')+'"><div class="mc-nm">'+a.n+(t!==''?' · <b>'+t+'</b>':'')+'</div><div class="mc-ch">'+fmt(a.chips)+'칩</div>'+(hd&&hd.cards.length?'<div class="mc-row ov'+(hd.cards.length>4?' many':'')+'">'+hd.cards.map(function(c){return cardHTML(c,'sm');}).join('')+'</div><span class="mc-bet">'+fmt(hd.bet)+'</span>':'<div class="mc-wait">'+(phase==='bet'?'베팅 준비':'쉬는 중')+'</div>')+(rs?'<div class="mc-act'+(rs==='패배'||rs==='버스트'?' f':' r')+'">'+rs+'</div>':hd&&hd.act&&!hd.result?'<div class="mc-act e">'+hd.act+'</div>':'')+'</div>';}
+  h+=aiSeat(0);
+  hands.forEach(function(hd,i){const t=total(hd.cards);const on=phase==='play'&&i===cur;
+    h+='<div class="mc-seat'+(on?' turn':'')+(hd.result&&(hd.result==='승리'||hd.result==='블랙잭!')?' win':'')+(hd.bust?' out':'')+'" style="max-width:none"><div class="mc-nm">'+(hands.length>1?(i+1)+'번 패 · ':'내 패 · ')+'<b>'+(t.soft&&t.t<21?'소프트 ':'')+t.t+'</b></div>'+handRow(hd.cards)+'<span class="mc-bet">'+fmt(hd.bet)+'</span>'+(hd.result?'<div class="mc-act'+(hd.result==='패배'||hd.result==='버스트'||hd.result==='딜러 블랙잭'?' f':' r')+'">'+hd.result+'</div>':'')+'</div>';});
+  if(aiOn()&&!hands.length)h+='<div class="mc-seat me0"><div class="mc-nm">나</div><div class="mc-ch">'+fmt(chips)+'칩</div><div class="mc-wait">베팅 준비</div></div>';
+  h+=aiSeat(1);
+  h+='</div>';
+  const dDone=daily&&(daily.n>=daily.max||chips<10);
+  if(phase==='end'&&!dDone){const net=lastNet;const tt=chips<10&&!daily?'칩이 부족합니다':net>0?'🎉 이겼습니다':net<0?'아쉽게 졌습니다':'비겼습니다';const nb=Math.min(bet,chips);
+    h+='<div class="mc-start late"><div><b>'+tt+'</b><p>'+msgTxt+'</p>'+(chips<10&&!daily?'<button type="button" data-p="refill">무료 칩 1,000개 받기</button>':'<button type="button" data-p="again">다음 판 ▶ ('+fmt(nb)+'칩)</button><button type="button" class="sub" data-p="bet">베팅 금액 바꾸기</button>')+'</div></div>';}
+  UI.table.innerHTML=h;if(UI.ov.hidden)UI.table.style.minHeight='360px';
+  UI.table.querySelectorAll('[data-p]').forEach(function(b){b.onclick=function(){sClick();const k=b.dataset.p;if(k==='refill'){refill();phase='bet';render();}else if(k==='bet'){phase='bet';msg('칩을 고르고 딜을 누르세요.');render();}else{bet=Math.min(bet,chips);deal();}};});UI.keep();
+  UI.me.className='mc-me'+(phase==='bet'||phase==='play'?' turn':'');
+  let m='';
+  if(phase==='bet'){
+    m+='<div class="mc-meinfo"><span>베팅 <b>'+fmt(bet)+'</b>칩</span><span>보유 <b>'+fmt(chips)+'</b>칩</span></div><div class="mc-row" style="gap:6px;margin-top:8px;flex-wrap:wrap">';
+    [10,50,100,500].forEach(function(v){m+='<button type="button" class="mc-chipbtn" data-v="'+v+'" style="--c:'+({10:'#2563eb',50:'#16a34a',100:'#1e293b',500:'#9333ea'}[v])+'"><span>'+v+'</span></button>';});
+    m+='<button type="button" class="mc-chipreset" data-v="0">초기화</button></div>';
+  }else if(help&&phase==='play'){const hd=hands[cur];const r=strat(hd,canDbl(hd),canSplit(hd),canSur(hd));const bp=bustProb(hd);
+    m+='<div class="mc-help">💡 기본 전략 추천: <b>'+ACTN[r[0]]+'</b><br>'+r[1]+'.'+(total(hd.cards).soft?'':'<br>한 장 더 받으면 버스트 확률 <span class="eq">'+Math.round(bp*100)+'%</span>')+'</div>';}
+  else if(phase==='ins'){m+='<div class="mc-help">💡 인슈어런스는 장기적으로 손해인 선택이라 기본 전략에서는 <b>거절</b>합니다.</div>';}
+  else m+='<div class="mc-meinfo"><span>베팅 <b>'+fmt(hands.reduce(function(a,x){return a+x.bet;},0))+'</b>칩</span><span>보유 <b>'+fmt(chips)+'</b>칩</span></div>';
+  UI.me.innerHTML=m;
+  UI.me.querySelectorAll('[data-v]').forEach(function(b){b.onclick=function(){const v=+b.dataset.v;sChip();bet=v?Math.min(bet+v,chips):0;render();};});
+  let a='';
+  if(phase==='end'&&!(daily&&(daily.n>=daily.max||chips<10))){a='';}
+  else if(phase==='bet'||phase==='end'){
+    if(daily&&daily.n>=daily.max)a='<button type="button" data-a="dnew" class="b">결과 보기</button>';
+    else if(chips<10)a='<button type="button" data-a="refill" class="b">무료 칩 1,000개 받기</button>';
+    else a='<button type="button" class="go" data-a="deal"'+(bet>=10&&bet<=chips?'':' disabled')+'>'+(phase==='end'?'다음 판 ':'')+'딜 ('+fmt(bet)+'칩)<small>'+(bet<10?'칩을 눌러 베팅하세요':'베팅하고 카드 받기')+'</small></button>';}
+  else if(phase==='ins')a='<button type="button" data-a="ins" class="r">보험 걸기<small>'+fmt(Math.floor(bet/2))+'칩</small></button><button type="button" data-a="noins" class="rec">거절</button>';
+  else if(phase==='play'){const hd=hands[cur];const r=help?strat(hd,canDbl(hd),canSplit(hd),canSur(hd))[0]:'';
+    a='<button type="button" data-a="H" class="'+(r==='H'?'rec':'')+'">히트<small>한 장 더</small></button><button type="button" data-a="S" class="f '+(r==='S'?'rec':'')+'">스탠드<small>멈추기</small></button><button type="button" data-a="D" class="r '+(r==='D'?'rec':'')+'"'+(canDbl(hd)?'':' disabled')+'>더블다운<small>판돈 2배</small></button><button type="button" data-a="P" class="b '+(r==='P'?'rec':'')+'"'+(canSplit(hd)?'':' disabled')+'>스플릿<small>두 패로</small></button>'+(opt.sur?'<button type="button" data-a="R" class="a '+(r==='R'?'rec':'')+'"'+(canSur(hd)?'':' disabled')+'>서렌더<small>절반 포기</small></button>':'');}
+  else a='<button type="button" disabled>진행 중…</button>';
+  UI.acts.innerHTML=a;
+  UI.acts.querySelectorAll('[data-a]').forEach(function(b){b.onclick=function(){const k=b.dataset.a;sClick();
+    if(k==='deal'){deal();}else if(k==='refill')refill();else if(k==='dnew')endDaily();
+    else if(k==='ins'){ins=Math.floor(bet/2);chips-=ins;st.dec++;phase='play';peek();}
+    else if(k==='noins'){st.dec++;st.good++;peek();}
+    else act(k);};});
+}
+function renderTools(){UI.tools.innerHTML='';
+  const hb=el('button',help?'':'is-off',help?'💡 도우미 켜짐':'💡 도우미 꺼짐');hb.type='button';hb.onclick=function(){help=!help;store.set('mbj_help',help);renderTools();render();};
+  const rb=el('button','','📖 점수표');rb.type='button';rb.onclick=function(){UI.panel('<div class="mc-title">📖 점수와 배당</div><div class="mc-ref"><div class="mc-stat" style="grid-template-columns:1fr"><span>2~10 <b>숫자 그대로</b></span><span>J·Q·K <b>10점</b></span><span>A <b>1점 또는 11점 (유리한 쪽)</b></span></div><div class="mc-stat" style="grid-template-columns:1fr"><span>블랙잭 (처음 2장으로 21) <b>'+(opt.pay===1.5?'1.5배 (3:2)':'1.2배 (6:5)')+'</b></span><span>일반 승리 <b>1배</b></span><span>무승부 (푸시) <b>건 금액 돌려받기</b></span><span>보험 성공 <b>보험금의 2배</b></span></div><div class="mc-sub">딜러는 16 이하면 받고 17 이상이면 멈춥니다'+(opt.h17?' (소프트 17은 한 장 더)':'')+'. 21을 넘으면 버스트로 바로 집니다.</div><div class="mc-stat" style="grid-template-columns:1fr"><span>하드 12~16 <b>딜러 2~6 멈춤 · 7~A 히트</b></span><span>11 · 10 <b>딜러보다 강하면 더블다운</b></span><span>A·A · 8·8 <b>항상 스플릿</b></span><span>10·10 <b>나누지 않음</b></span><span>보험 <b>걸지 않음</b></span></div></div>',[{t:'닫기',main:true,f:function(){UI.close();}}],true);};
+  UI.tools.appendChild(rb);
+  const sb=el('button','','⚙️ 설정');sb.type='button';sb.onclick=showSettings;
+  const mb=el('button',muted?'is-off':'',muted?'🔇 소리 꺼짐':'🔊 소리 켜짐');mb.type='button';mb.onclick=function(){muted=!muted;store.set('mc_mute',muted);renderTools();};
+  [hb,sb,mb].forEach(function(b){UI.tools.appendChild(b);});}
+function showSettings(){const p=UI.panel('<div class="mc-title">⚙️ 테이블 규칙</div><div class="mc-sub">바꾼 규칙은 다음 판부터 적용됩니다. 오늘의 판은 기본 규칙으로 고정입니다.</div>',[{t:'닫기',main:true,f:function(){if(!daily)store.set('mbj_opt',opt);UI.close();if(tab==='play'){newShoe();render();}else if(tab!=='daily')setTab(tab);else render();}}]);
+  const box=el('div');if(daily){p.insertBefore(el('div','mc-sub','<b>오늘의 판 진행 중에는 기본 규칙으로 고정됩니다.</b>'),p.querySelector('.mc-btns'));return;}
+  box.appendChild(seg('테이블',opt.ai,[[true,'AI 손님과 함께'],[false,'혼자']],function(v){opt.ai=v;}));
+  box.appendChild(seg('카드 덱 수',opt.decks,[[1,'1벌'],[2,'2벌'],[6,'6벌']],function(v){opt.decks=v;}));
+  box.appendChild(seg('딜러 소프트 17',opt.h17,[[false,'멈춤'],[true,'한 장 더']],function(v){opt.h17=v;}));
+  box.appendChild(seg('블랙잭 배당',opt.pay,[[1.5,'3:2 (1.5배)'],[1.2,'6:5 (1.2배)']],function(v){opt.pay=v;}));
+  box.appendChild(seg('서렌더',opt.sur,[[false,'안 함'],[true,'허용']],function(v){opt.sur=v;}));
+  p.insertBefore(box,p.querySelector('.mc-btns'));UI.table.style.minHeight=(p.offsetHeight+30)+'px';}
+function showRec(){UI.table.innerHTML='';UI.me.innerHTML='';UI.acts.innerHTML='';UI.bar.innerHTML='<span>📊 블랙잭 기록</span>';
+  const acc=st.dec?Math.round(st.good/st.dec*100):0;const dr=store.get('mbj_daily',{});
+  UI.panel('<div class="mc-title">📊 내 기록</div>'+statHTML(st,'<span>블랙잭 <b>'+st.bj+'회</b></span><span>전략 일치 <b>'+acc+'%</b></span><span>오늘의 판 <b>'+(dr.day===todayKey()?fmt(dr.best)+'칩':'-')+'</b></span><span>연습 최고 연속 <b>'+st.drillBest+'</b></span>')+'<div class="mc-sub">전략 일치는 내 선택이 기본 전략과 같았던 비율입니다. 모든 칩은 연습용이며 실제 돈과 관계가 없습니다.</div>',[{t:'게임으로',main:true,f:function(){setTab('play');}},{t:'기록 지우기',f:function(){UI.panel('<div class="mc-title bad">기록을 지울까요?</div><div class="mc-sub">판 수·승률·연승 기록이 모두 사라집니다. 보유 칩은 그대로입니다.</div>',[{t:'지우기',main:true,f:function(){confirmReset();showRec();}},{t:'취소',f:showRec}]);}}]);}
+function confirmReset(){st=newStats();Object.assign(st,{bj:0,dec:0,good:0,drillBest:0});save();return true;}
+
+function C(r,s){return{r:r,s:s,id:SUITS.indexOf(s)*13+r-2};}
+const LESSONS=[
+ {t:'하드 16 대 딜러 10',p:[C(10,'S'),C(6,'H')],d:C(13,'D'),ans:'H',why:'딜러가 10을 보이면 17 이상을 만들 확률이 높습니다. 16에서 멈추면 대부분 지기 때문에, 버스트 위험이 있어도 한 장 더 받는 쪽이 덜 집니다.'},
+ {t:'하드 12 대 딜러 4',p:[C(10,'C'),C(2,'D')],d:C(4,'S'),ans:'S',why:'딜러 4·5·6은 버스트가 가장 잦은 카드입니다. 12에서 멈추고 딜러가 무너지기를 기다립니다.'},
+ {t:'11 대 딜러 6',p:[C(6,'S'),C(5,'C')],d:C(6,'H'),ans:'D',why:'11은 10점짜리 카드 한 장이면 21이 됩니다. 딜러까지 약하니 판돈을 두 배로 올리는 더블다운이 가장 이득입니다.'},
+ {t:'A·7 (소프트 18) 대 딜러 9',p:[C(14,'H'),C(7,'S')],d:C(9,'C'),ans:'H',why:'소프트 18은 괜찮아 보이지만 딜러 9를 상대로는 약합니다. A를 1로 바꿀 수 있어 버스트 걱정 없이 한 장 더 받습니다.'},
+ {t:'8·8 대 딜러 10',p:[C(8,'S'),C(8,'D')],d:C(10,'H'),ans:'P',why:'8·8을 합치면 가장 나쁜 16이 됩니다. 나눠서 8 두 개로 새로 시작하는 편이 손해가 적어 항상 스플릿합니다.'},
+ {t:'10·10 대 딜러 6',p:[C(13,'S'),C(12,'H')],d:C(6,'C'),ans:'S',why:'20은 이미 매우 강한 패입니다. 나누면 좋은 패를 버리는 셈이라 그대로 멈춥니다.'},
+ {t:'A·6 (소프트 17) 대 딜러 4',p:[C(14,'D'),C(6,'C')],d:C(4,'H'),ans:'D',why:'소프트 17은 멈추기엔 약하지만 버스트 걱정은 없습니다. 딜러가 약할 때 판돈을 두 배로 올립니다.'},
+ {t:'딜러 A, 보험을 걸까',p:[C(10,'D'),C(9,'S')],d:C(14,'S'),ans:'N',why:'인슈어런스는 딜러가 블랙잭일 때만 이기는 별도 내기입니다. 확률상 장기적으로 손해라 기본 전략에서는 걸지 않습니다.',ins:true}];
+function showLessons(){clearT();lesson=null;drill=null;UI.bar.innerHTML='<span>🎓 연습·레슨</span><span>완료 <b>'+Object.keys(lessonsDone).length+'/'+LESSONS.length+'</b></span>';UI.me.innerHTML='';UI.acts.innerHTML='';
+  UI.table.innerHTML='';const p=UI.panel('<div class="mc-title">🎓 블랙잭 레슨</div><div class="mc-sub">상황을 보고 기본 전략대로 고르면 됩니다. 레슨을 마치면 무한 연습으로 실력을 확인해 보세요.</div>',[{t:'♾️ 기본 전략 무한 연습',main:true,f:startDrill}]);
+  const w=el('div','mc-les');LESSONS.forEach(function(L,i){const b=el('button',lessonsDone[i]?'done':'','<b>'+(lessonsDone[i]?'✓':i+1)+'</b>'+L.t);b.type='button';b.onclick=function(){sClick();UI.close();lesson={i:i,picked:null};renderQuiz();};w.appendChild(b);});
+  p.insertBefore(w,p.querySelector('.mc-btns'));UI.table.style.minHeight=(p.offsetHeight+30)+'px';}
+function startDrill(){UI.close();drill={streak:0,picked:null};newDrill();renderQuiz();}
+function newDrill(){const r=Math.random;let p,d;do{const deck=newDeck(r);p=[deck[0],deck[1]];d=deck[2];}while(total(p).t===21);drill.p=p;drill.d=d;drill.picked=null;}
+function renderQuiz(){
+  const L=lesson?LESSONS[lesson.i]:null;const p=L?L.p:drill.p,d=L?L.d:drill.d;const picked=L?lesson.picked:drill.picked;
+  dealer=[d];const fake={cards:p};const tt=total(p);
+  let ans,why;if(L){ans=L.ans;why=L.why;}else{const sp=val(p[0])===val(p[1]);const r=strat(fake,true,sp,opt.sur);ans=r[0];why=r[1]+'.';}
+  UI.bar.innerHTML=L?'<span>🎓 레슨 '+(lesson.i+1)+'/'+LESSONS.length+'</span><span>'+L.t+'</span>':'<span>♾️ 무한 연습</span><span>연속 정답 <b>'+drill.streak+'</b> · 최고 '+st.drillBest+'</span>';
+  let h='<div class="mc-seat" style="max-width:none;margin:0 auto 6px"><div class="mc-nm">딜러 공개 카드</div>'+handRow([d].concat([{r:2,s:'S',id:-1}]),true)+'</div>';
+  h+='<div class="mc-seat" style="max-width:none;margin:8px auto 0"><div class="mc-nm">내 패 · <b>'+(tt.soft?'소프트 ':'')+tt.t+'</b></div>'+handRow(p)+'</div>';
+  if(picked){const ok=picked===ans;h+='<div class="mc-q"><b>'+(ok?'⭕ 정답입니다!':'❌ 정답은 '+(L&&L.ins?'거절':ACTN[ans])+'입니다')+'</b><br>'+why+'</div>';}
+  else h+='<div class="mc-msg" style="margin-top:8px">'+(L&&L.ins?'딜러가 A를 보여 줍니다. 인슈어런스를 걸까요?':'어떻게 하시겠습니까?')+'</div>';
+  UI.table.innerHTML=h;UI.me.innerHTML='';UI.me.className='mc-me';
+  let a;
+  if(picked){a='<button type="button" data-q="next" class="b">'+(L?(lesson.i<LESSONS.length-1?'다음 레슨':'레슨 목록'):'다음 문제')+'</button><button type="button" data-q="list" class="f">목록으로</button>';}
+  else if(L&&L.ins)a='<button type="button" data-q="Y" class="r">보험 건다</button><button type="button" data-q="N">거절</button>';
+  else{const sp=val(p[0])===val(p[1]);a='<button type="button" data-q="H">히트</button><button type="button" data-q="S" class="f">스탠드</button><button type="button" data-q="D" class="r">더블다운</button><button type="button" data-q="P" class="b"'+(sp?'':' disabled')+'>스플릿</button>'+(opt.sur?'<button type="button" data-q="R" class="a">서렌더</button>':'');}
+  UI.acts.innerHTML=a;
+  UI.acts.querySelectorAll('[data-q]').forEach(function(b){b.onclick=function(){const k=b.dataset.q;sClick();
+    if(k==='next'){if(L){if(lesson.i<LESSONS.length-1){lesson={i:lesson.i+1,picked:null};renderQuiz();}else showLessons();}else{newDrill();renderQuiz();}return;}
+    if(k==='list'){showLessons();return;}
+    if(L){lesson.picked=k;if(k===ans){lessonsDone[lesson.i]=1;store.set('mbj_les',lessonsDone);sWin();}else sLose();}
+    else{drill.picked=k;if(k===ans){drill.streak++;if(drill.streak>st.drillBest){st.drillBest=drill.streak;save();}sWin();}else{drill.streak=0;sLose();}}
+    renderQuiz();};});}
+
+UI.tabEl.querySelectorAll('button').forEach(function(b){b.onclick=function(){sClick();setTab(b.dataset.k);};});
+renderTools();setTab('play');
+window.__mbj={get s(){return{phase:phase,chips:chips,hands:hands,dealer:dealer,cur:cur,daily:daily,bet:bet,shoe:shoe.length};},act:act,strat:strat};
+}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot);else boot();
+})();
+
+</script>
+</body>
+</html>
